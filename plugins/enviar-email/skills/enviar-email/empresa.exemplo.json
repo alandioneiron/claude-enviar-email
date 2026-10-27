@@ -1,0 +1,13 @@
+{
+  "nome": "Minha Empresa Ltda",
+  "nome_curto": "Minha Empresa",
+  "dominio": "minhaempresa.com.br",
+  "smtp": "mail.minhaempresa.com.br",
+  "porta_smtp": 587,
+  "imap": "mail.minhaempresa.com.br",
+  "porta_imap": 993,
+  "rodape": [
+    "(11) 0000-0000 | contato@minhaempresa.com.br",
+    "www.minhaempresa.com.br"
+  ]
+}

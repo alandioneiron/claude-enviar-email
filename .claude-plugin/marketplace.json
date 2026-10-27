@@ -1,0 +1,18 @@
+{
+  "name": "claude-enviar-email",
+  "owner": {
+    "name": "alandioneiron",
+    "url": "https://github.com/alandioneiron"
+  },
+  "metadata": {
+    "description": "Skill para o Claude Code enviar e-mails com anexos pela conta do próprio usuário"
+  },
+  "plugins": [
+    {
+      "name": "enviar-email",
+      "source": "./plugins/enviar-email",
+      "description": "Envio de e-mails com anexos pela sua conta (SMTP), com janela de configuração e assinatura em imagem.",
+      "version": "2.0.0"
+    }
+  ]
+}
