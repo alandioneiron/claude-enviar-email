@@ -12,7 +12,7 @@
       "name": "enviar-email",
       "source": "./plugins/enviar-email",
       "description": "Envio de e-mails com anexos pela sua conta (SMTP), com janela de configuração e assinatura em imagem.",
-      "version": "2.0.0"
+      "version": "2.1.0"
     }
   ]
 }

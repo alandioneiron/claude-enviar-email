@@ -7,6 +7,10 @@ Só usa a biblioteca padrão do Python (3.8+), em Windows e macOS.
     python enviar_email.py configurar                abre a janela de configuração
     python enviar_email.py testar                    testa o login no servidor, sem enviar nada
     python enviar_email.py enviar MENSAGEM.json [--simular]
+    python enviar_email.py contatos [BUSCA] [--importar ARQ] [--nomear EMAIL NOME]
+
+Cada envio guarda os destinatários em contatos.json (agenda local). Em "para", "cc" e "cco"
+pode-se usar o nome ou parte do e-mail de um contato ("Bruno Bastos", "pedroneto") em vez do endereço.
 
 Dados da empresa (nome, rodapé da assinatura, servidor de e-mail) vêm, nesta ordem, de:
   1. o que o usuário salvou na janela;
@@ -30,7 +34,7 @@ import subprocess
 import sys
 import time
 from email.message import EmailMessage
-from email.utils import formataddr, formatdate, make_msgid
+from email.utils import formataddr, formatdate, make_msgid, parseaddr
 
 LIMITE_ANEXOS_MB = 20
 APP = "claude-enviar-email"
@@ -77,6 +81,7 @@ def pasta_config():
 CONFIG = os.path.join(pasta_config(), "config.json")
 SENHA_WIN = os.path.join(pasta_config(), "senha.dpapi")
 LOG = os.path.join(pasta_config(), "envios.log")
+CONTATOS = os.path.join(pasta_config(), "contatos.json")
 
 # ---------------------------------------------------------------- senha
 if sys.platform == "win32":
@@ -319,12 +324,83 @@ def cmd_testar(_):
     return 0 if ok else 1
 
 
-def _lista(v, cfg):
+# ---------------------------------------------------------------- contatos
+def _agora():
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _normal(s):
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFD", s or "") if unicodedata.category(c) != "Mn").lower()
+
+
+def _registrar(contatos, nome, email, quando=None, contar=True):
+    email = (email or "").strip().lower()
+    if "@" not in email:
+        return
+    c = contatos.setdefault(email, {"nome": "", "envios": 0, "ultimo": ""})
+    if nome and nome.strip() and "@" not in nome:
+        c["nome"] = nome.strip()
+    if contar:
+        c["envios"] += 1
+        c["ultimo"] = max(c["ultimo"], quando or _agora())
+
+
+def gravar_contatos(contatos):
+    with open(CONTATOS, "w", encoding="utf-8") as f:
+        json.dump(contatos, f, ensure_ascii=False, indent=2, sort_keys=True)
+
+
+def ler_contatos():
+    """Agenda local. Na primeira vez, é montada a partir do histórico de envios (envios.log)."""
+    if os.path.exists(CONTATOS):
+        with open(CONTATOS, encoding="utf-8") as f:
+            return json.load(f)
+    contatos = {}
+    if os.path.exists(LOG):
+        with open(LOG, encoding="utf-8-sig") as f:
+            for linha in f:
+                partes = linha.split(" | ")
+                if len(partes) > 1 and partes[1].startswith("para: "):
+                    for end in partes[1][6:].split(","):
+                        _registrar(contatos, *parseaddr(end), quando=partes[0].strip())
+    gravar_contatos(contatos)
+    return contatos
+
+
+def _ordenados(contatos):
+    return sorted(contatos.items(), key=lambda kv: (kv[1].get("ultimo", ""), kv[1].get("envios", 0)), reverse=True)
+
+
+def buscar_contatos(contatos, busca):
+    """Contatos cujo nome ou e-mail contém todas as palavras da busca (sem acento, sem maiúsculas)."""
+    palavras = _normal(busca).split()
+    return [(e, c) for e, c in _ordenados(contatos)
+            if all(p in _normal(c.get("nome", "") + " " + e) for p in palavras)]
+
+
+def _resolver(x, cfg, contatos):
+    if x.lower() == "eu":
+        return cfg["meu_email"]
+    nome, end = parseaddr(x)
+    if "@" in end:
+        return formataddr((nome, end)) if nome else end
+    achados = buscar_contatos(contatos, x)
+    if len(achados) == 1:
+        e, c = achados[0]
+        return formataddr((c["nome"], e)) if c.get("nome") else e
+    if not achados:
+        raise ValueError("nenhum contato encontrado para '%s'. Use o endereço completo." % x)
+    raise ValueError("'%s' corresponde a mais de um contato: %s. Use o endereço completo." % (
+        x, ", ".join(e for e, _ in achados[:10])))
+
+
+def _lista(v, cfg, contatos):
     if not v:
         return []
     if isinstance(v, str):
         v = [x.strip() for x in v.replace(";", ",").split(",")]
-    return [cfg["meu_email"] if x.lower() == "eu" else x for x in v if x]
+    return [_resolver(x.strip(), cfg, contatos) for x in v if x and x.strip()]
 
 
 def cmd_enviar(a):
@@ -338,7 +414,12 @@ def cmd_enviar(a):
     with open(a.mensagem, encoding="utf-8-sig") as f:
         m = json.load(f)
 
-    para, cc, cco = (_lista(m.get(k), cfg) for k in ("para", "cc", "cco"))
+    contatos = ler_contatos()
+    try:
+        para, cc, cco = (_lista(m.get(k), cfg, contatos) for k in ("para", "cc", "cco"))
+    except ValueError as e:
+        print("ERRO: %s" % e)
+        return 2
     if not para:
         print("ERRO: nenhum destinatário em 'para'.")
         return 2
@@ -432,7 +513,7 @@ def cmd_enviar(a):
     try:
         with _conectar(emp, 180) as s:
             _login(s, cfg["email"], senha)
-            s.send_message(msg, to_addrs=para + cc + cco)
+            s.send_message(msg, to_addrs=[parseaddr(x)[1] for x in para + cc + cco])
     except smtplib.SMTPAuthenticationError:
         print("ERRO: e-mail ou senha recusados pelo servidor. Rode: enviar_email.py configurar")
         return 3
@@ -442,10 +523,42 @@ def cmd_enviar(a):
 
     print("ENVIADO com sucesso.")
     print(copiar_para_enviados(cfg, senha, msg.as_bytes()))
+    agora = _agora()
     with open(LOG, "a", encoding="utf-8") as f:
         f.write("%s | para: %s | assunto: %s | anexos: %s\n" % (
-            datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), ", ".join(para + cc), assunto,
-            ", ".join(os.path.basename(p) for p in anexos)))
+            agora, ", ".join(para + cc), assunto, ", ".join(os.path.basename(p) for p in anexos)))
+    proprios = {(cfg.get("email") or "").lower(), (cfg.get("meu_email") or "").lower()}
+    for x in para + cc + cco:
+        nome, end = parseaddr(x)
+        if end.lower() not in proprios:
+            _registrar(contatos, nome, end, quando=agora)
+    gravar_contatos(contatos)
+    return 0
+
+
+def cmd_contatos(a):
+    contatos = ler_contatos()
+    if a.importar:
+        n = 0
+        with open(a.importar, encoding="utf-8-sig") as f:
+            for linha in f:
+                linha = linha.strip()
+                if linha and not linha.startswith("#"):
+                    nome, end = parseaddr(linha)
+                    if "@" in end:
+                        n += end.lower() not in contatos
+                        _registrar(contatos, nome, end, contar=False)
+        gravar_contatos(contatos)
+        print("%d contato(s) novo(s) importado(s); %d na agenda." % (n, len(contatos)))
+    if a.nomear:
+        end, nome = a.nomear[0].strip().lower(), a.nomear[1]
+        if end not in contatos:
+            print("ERRO: %s não está na agenda." % end)
+            return 2
+        contatos[end]["nome"] = nome.strip()
+        gravar_contatos(contatos)
+    itens = buscar_contatos(contatos, a.busca) if a.busca else _ordenados(contatos)
+    print(json.dumps([dict(email=e, **c) for e, c in itens[:a.limite]], ensure_ascii=False, indent=1))
     return 0
 
 # ---------------------------------------------------------------- janela
@@ -755,6 +868,12 @@ def main():
     p.add_argument("mensagem")
     p.add_argument("--simular", action="store_true")
     p.set_defaults(fn=cmd_enviar)
+    p = sub.add_parser("contatos", help="lista/busca a agenda de contatos (mais recentes primeiro)")
+    p.add_argument("busca", nargs="?", default="")
+    p.add_argument("--importar", metavar="ARQUIVO", help="um endereço por linha (aceita 'Nome <email>')")
+    p.add_argument("--nomear", nargs=2, metavar=("EMAIL", "NOME"), help="dá nome a um contato")
+    p.add_argument("--limite", type=int, default=30)
+    p.set_defaults(fn=cmd_contatos)
     a = ap.parse_args()
     sys.exit(a.fn(a))
 

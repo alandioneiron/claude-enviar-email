@@ -1,6 +1,6 @@
 {
   "name": "enviar-email",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Envia e-mails com anexos pela conta do próprio usuário (servidor da empresa, Gmail, Microsoft 365...), com janela de configuração, assinatura em imagem e senha protegida pelo sistema. Windows e macOS.",
   "author": {
     "name": "alandioneiron",
